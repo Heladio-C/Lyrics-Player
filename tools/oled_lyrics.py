@@ -3,7 +3,8 @@
 oled_lyrics.py -- animated, synced song lyrics on the Desk Buddy's OLED.
 
 Hardware: Raspberry Pi 5 + 0.96" SSD1306 (128 x 64, yellow/blue two-tone,
-I2C address 0x3C). Same wiring and setup as tools/oled_face.py.
+I2C address 0x3C). Same wiring and setup as tools/oled_face.py, but this
+file doesn't need oled_face.py: it only needs pixelfont.py next to it.
 
 The look copies the example lyric video: words pop in one at a time in
 stacked columns, big lines slide across the bottom (with a karaoke fill as
@@ -58,10 +59,13 @@ import math
 import os
 import random
 import re
+import select
 import shutil
 import subprocess
 import sys
+import termios
 import time
+import tty
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -69,7 +73,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, ".."))
-sys.path.insert(0, HERE)            # so "import pixelfont" / "import oled_face" work
+sys.path.insert(0, HERE)            # so "import pixelfont" works from any folder
 import pixelfont as pf  # noqa: E402
 
 DEMO_SONG = os.path.join(REPO, "songs", "demo.lrc")
@@ -78,6 +82,7 @@ DEMO_SONG = os.path.join(REPO, "songs", "demo.lrc")
 # Screen layout (pixels)
 # ---------------------------------------------------------------------------
 W, H = 128, 64
+I2C_PORT, I2C_ADDRESS = 1, 0x3C   # Pi I2C bus 1 (GPIO 2/3), the OLED's address
 BAND_H = 16           # rows 0-15 are yellow on this panel: HUD only
 FPS = 30              # frames per second we aim for (one frame takes ~24 ms to send)
 
@@ -1243,6 +1248,54 @@ class Show:
 # Sending frames to the OLED
 # ---------------------------------------------------------------------------
 
+def make_device():
+    """Open I2C bus 1 and start the SSD1306 driver (same as oled_face.py).
+
+    luma is imported here instead of at the top, so --preview works on a
+    laptop that doesn't have luma installed.
+    Returns:
+        the luma ssd1306 device (has .command(), .data(), .clear()).
+    """
+    from luma.core.interface.serial import i2c
+    from luma.oled.device import ssd1306
+    return ssd1306(i2c(port=I2C_PORT, address=I2C_ADDRESS), width=128, height=64)
+
+
+class KeyReader:
+    """Read single key presses without waiting for Enter, without blocking
+    (same as oled_face.py).
+
+    Use it as `with KeyReader() as keys:`. Entering puts the terminal in
+    "cbreak" mode (each key arrives right away, Ctrl+C still works); leaving
+    the block puts the terminal back the way it was, even after an error.
+    If stdin isn't a terminal (e.g. running over a pipe), keys are disabled.
+    """
+
+    def __enter__(self):
+        self.enabled = sys.stdin.isatty()
+        if self.enabled:
+            self.fd = sys.stdin.fileno()
+            self.saved = termios.tcgetattr(self.fd)   # remember the old settings
+            tty.setcbreak(self.fd)
+        return self
+
+    def __exit__(self, *exc):
+        if self.enabled:
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+        return False
+
+    def get(self):
+        """Return one waiting key as a 1-character string, or None right away.
+
+        select.select([stdin], [], [], 0) asks "is there input ready?" with a
+        timeout of 0 seconds, so it never waits.
+        """
+        if not self.enabled:
+            return None
+        ready, _, _ = select.select([sys.stdin], [], [], 0)
+        return sys.stdin.read(1) if ready else None
+
+
 ROTATE_270 = getattr(Image, "Transpose", Image).ROTATE_270
 
 
@@ -1357,7 +1410,6 @@ class LyricsPlayer:
     """Runs a Show on the OLED: keyboard, song clock, audio, 30 FPS loop."""
 
     def __init__(self, show: Show, args):
-        from oled_face import make_device             # imported here so --preview works without luma
         self.show, self.args = show, args
         self.device = make_device()
         self.audio = Audio(args.audio) if args.audio else None
@@ -1420,7 +1472,6 @@ class LyricsPlayer:
 
     def run(self) -> None:
         """The main loop: keys -> song time -> frame -> screen, ~30 times a second."""
-        from oled_face import KeyReader
         print(f"{self.show.song.title}: {len(self.show.pages)} pages, {self.show.length:.1f} s")
         print("press SPACE when you press play on the music" if self.state == "ready" else "playing")
         print(KEYS_HELP)
@@ -1600,7 +1651,6 @@ def run_tap(args) -> None:
     Returns:
         nothing (writes the .lrc file).
     """
-    from oled_face import KeyReader, make_device
     with open(args.tap, encoding="utf-8") as f:
         lines = [s.strip() for s in f if s.strip() and not s.strip().startswith("#")]
     out = args.out or os.path.splitext(args.tap)[0] + ".lrc"
