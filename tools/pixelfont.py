@@ -16,6 +16,7 @@ Main functions:
     text_width(text, bold=False, scale=1) -> width in pixels
     render_text(text, bold=False, scale=1) -> a mode "1" PIL image of the text
     draw_text(image, x, y, text, bold=False, scale=1, fill=1) -> x after the text
+    render_mono(text, bold=False, cell=6) -> same, but every letter in a fixed-width slot
 """
 
 from __future__ import annotations
@@ -89,8 +90,21 @@ GLYPHS: dict[str, tuple[str, ...]] = {
     ">": ("#...", ".#..", "..#.", "...#", "..#.", ".#..", "#..."),
     "=": ("....", "....", "####", "....", "####", "....", "...."),
     "_": ("....", "....", "....", "....", "....", "....", "####"),
+    "[": ("###", "#..", "#..", "#..", "#..", "#..", "###"),
+    "]": ("###", "..#", "..#", "..#", "..#", "..#", "###"),
+    "$": ("..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."),
+    "@": (".###.", "#...#", "#.###", "#.#.#", "#.###", "#....", ".###."),
     # Not ASCII, but handy on a music screen: an eighth note.
     "♪": ("..##", "..#.", "..#.", "..#.", ".##.", "###.", ".#.."),
+    # Symbols used by the lyric styles (play button, hearts, blocks).
+    "▶": ("#....", "##...", "###..", "####.", "###..", "##...", "#...."),
+    "◀": ("....#", "...##", "..###", ".####", "..###", "...##", "....#"),
+    "▼": (".....", ".....", "#####", ".###.", "..#..", ".....", "....."),
+    "♥": (".....", ".#.#.", "#####", "#####", ".###.", "..#..", "....."),
+    "♡": (".....", ".#.#.", "#.#.#", "#...#", ".#.#.", "..#..", "....."),
+    "●": (".....", ".###.", "#####", "#####", "#####", ".###.", "....."),
+    "■": (".....", "#####", "#####", "#####", "#####", "#####", "....."),
+    "□": (".....", "#####", "#...#", "#...#", "#...#", "#####", "....."),
 }
 
 # Characters people type that we draw with a glyph we already have.
@@ -100,7 +114,7 @@ ALIASES = {
     "–": "-", "—": "-",                            # en dash, em dash
     "…": "...",                                          # ellipsis character
     "♫": "♪", "♬": "♪",                            # other note symbols
-    "[": "(", "]": ")", "{": "(", "}": ")",
+    "{": "(", "}": ")",
 }
 
 
@@ -220,4 +234,26 @@ def render_text(text: str, bold: bool = False, scale: int = 1) -> Image.Image:
     w = max(1, text_width(text, bold, scale))
     img = Image.new("1", (w, HEIGHT * scale), 0)
     draw_text(img, 0, 0, text, bold, scale)
+    return img
+
+
+@lru_cache(maxsize=512)
+def render_mono(text: str, bold: bool = False, cell: int = 6) -> Image.Image:
+    """Draw `text` monospaced: every character gets the same `cell`-pixel slot.
+
+    That's how terminals look (an "I" takes as much room as an "M"), and it
+    lets you put character number n at x = n * cell.
+    Args:
+        text: the string (normalized first).
+        bold: use the bold glyphs (then use cell=7 so they don't touch).
+        cell: slot width in pixels, including the 1 px gap.
+    Returns:
+        a mode "1" image, len(text) * cell - 1 pixels wide, 7 tall.
+    """
+    text = normalize(text)
+    img = Image.new("1", (max(1, len(text) * cell - 1), HEIGHT), 0)
+    for i, ch in enumerate(text):
+        if ch != " ":
+            g = glyph_image(ch, bold)
+            img.paste(1, (i * cell + (cell - 1 - g.width) // 2, 0), g)   # centre the glyph in its slot
     return img
