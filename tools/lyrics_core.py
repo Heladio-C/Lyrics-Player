@@ -3,7 +3,7 @@ lyrics_core.py -- the shared parts of the Desk Buddy lyrics player.
 
 The player is split into three files:
     lyrics_core.py   (this file) everything the styles and the app share
-    lyric_styles.py  the looks: kinetic, arcade, terminal, vhs, synthwave, ...
+    lyric_styles.py  the looks: city, highway, skyscraper, town, mountains, beach, vhs, synthwave
     oled_lyrics.py   the program you run: command line, keys, preview, tap mode
 
 What's in here:
@@ -140,108 +140,11 @@ def interp(keys, t: float) -> float:
 # ---------------------------------------------------------------------------
 # Fonts
 # ---------------------------------------------------------------------------
-# The big display font (Anton) used by the kinetic style. Its functions stay
-# exactly as they were, so the kinetic style looks the same as before.
-
-FONT_CANDIDATES = (
-    os.path.join(REPO, "assets", "fonts", "Anton-Regular.ttf"),       # shipped with the repo
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf",  # fallbacks on Raspberry Pi OS
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-)
-
-
-@lru_cache(maxsize=None)
-def big_font(size: int):
-    """Load the big display font at `size` (cached).
-
-    Args:
-        size: font size in pixels (roughly the height of the tallest letters
-            plus some room above).
-    Returns:
-        a PIL ImageFont, or None if none of FONT_CANDIDATES exists (then the
-        pixel font, scaled up, is used instead).
-    """
-    for path in FONT_CANDIDATES:
-        if os.path.exists(path):
-            return ImageFont.truetype(path, size)
-    return None
 
 
 def _fallback_scale(size: int) -> int:
     """Pixel-font scale used in place of the big font at `size`."""
     return max(1, round(size / 10))
-
-
-@lru_cache(maxsize=None)
-def big_metrics(size: int) -> tuple[int, int]:
-    """Where capitals sit in the big font, so every word lines up on one baseline.
-
-    Args:
-        size: font size.
-    Returns:
-        (top, height): `top` is how far below the drawing origin the top of
-        a capital H is, `height` is the image height that fits capitals plus
-        Q's tail and commas, with 1 px of padding above and below.
-    """
-    font = big_font(size)
-    if font is None:
-        return 0, pf.HEIGHT * _fallback_scale(size)
-    top = font.getbbox("H", stroke_width=1)[1]
-    bottom = font.getbbox("HQ,", stroke_width=1)[3]
-    return top, bottom - top + 2
-
-
-def cap_height(size: int) -> int:
-    """Height in pixels of a capital letter in the big font at `size`.
-
-    In images from render_big() a capital fills rows 1 .. cap_height (the
-    hollow version reaches one row further, row cap_height + 1).
-    """
-    font = big_font(size)
-    if font is None:
-        return pf.HEIGHT * _fallback_scale(size)
-    _, top, _, bottom = font.getbbox("H")
-    return bottom - top
-
-
-def big_length(text: str, size: int) -> float:
-    """Width of `text` in the big font (capitals), trailing spaces included."""
-    font = big_font(size)
-    if font is None:
-        return pf.text_width(text, True, _fallback_scale(size))
-    return font.getlength(text.upper())
-
-
-@lru_cache(maxsize=512)
-def render_big(text: str, size: int, outline: bool = False) -> Image.Image:
-    """Draw `text` in capitals in the big font, on its own mode "1" image (cached).
-
-    Args:
-        text: the word or line.
-        size: font size; all words of the same size share one baseline.
-        outline: if True, draw only the outline of the letters (hollow). Used
-            for the not-yet-sung part of a sliding line, so the karaoke fill
-            shows as hollow -> solid.
-    Returns:
-        an image as tall as big_metrics(size) says and as wide as the text
-        (+3 px). The text starts 1 px in from the left edge.
-    """
-    text = text.upper()
-    font = big_font(size)
-    if font is None:
-        return pf.render_text(text, bold=True, scale=_fallback_scale(size))
-    top, height = big_metrics(size)
-    width = int(math.ceil(font.getlength(text))) + 3
-    img = Image.new("1", (max(1, width), height), 0)
-    d = ImageDraw.Draw(img)
-    d.fontmode = "1"                       # no anti-aliasing: pixels are on or off
-    xy = (1, 1 - top)
-    if outline:
-        d.text(xy, text, font=font, fill=1, stroke_width=1, stroke_fill=1)  # fat letters...
-        d.text(xy, text, font=font, fill=0)                                 # ...minus the inside
-    else:
-        d.text(xy, text, font=font, fill=1)
-    return img
 
 
 # Other fonts the styles use, by short name. Each name lists files to try in
@@ -250,10 +153,7 @@ def render_big(text: str, size: int, outline: bool = False) -> Image.Image:
 FONT_DIR = os.path.join(REPO, "assets", "fonts")
 _DEJAVU = "/usr/share/fonts/truetype/dejavu/"
 FONTS = {
-    "inter-black": ("InterDisplay-Black.otf", _DEJAVU + "DejaVuSans-Bold.ttf"),
     "inter-black-italic": ("InterDisplay-BlackItalic.otf", _DEJAVU + "DejaVuSans-BoldOblique.ttf"),
-    "crimson": ("CrimsonText-BoldItalic.ttf", _DEJAVU + "DejaVuSerif-BoldItalic.ttf"),
-    "chorus": ("texgyrechorus-mediumitalic.otf", _DEJAVU + "DejaVuSerif-Italic.ttf"),
 }
 
 

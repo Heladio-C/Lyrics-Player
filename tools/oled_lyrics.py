@@ -7,17 +7,16 @@ I2C address 0x3C). Needs lyrics_core.py, lyric_styles.py and pixelfont.py
 next to it, and the fonts in ../assets/fonts.
 
 Usage (from the repo root, inside the venv):
-    python tools/oled_lyrics.py --demo                         # the demo song, kinetic style
-    python tools/oled_lyrics.py --demo --style vhs             # pick a style
+    python tools/oled_lyrics.py --demo                         # the demo song, city style
+    python tools/oled_lyrics.py --demo --style mountains       # pick a style
     python tools/oled_lyrics.py --list-styles                  # what styles there are
     python tools/oled_lyrics.py songs/mysong.lrc               # press SPACE when you press play on the music
     python tools/oled_lyrics.py songs/mysong.lrc --audio mysong.mp3   # also plays the file (USB/BT speaker)
-    python tools/oled_lyrics.py songs/demo.lrc --style arcade --preview out/arcade.mp4   # video, no OLED
+    python tools/oled_lyrics.py songs/demo.lrc --style highway --preview out/highway.mp4  # video, no OLED
     python tools/oled_lyrics.py songs/demo.lrc --preview-all out/all_styles.mp4         # every style at once
     python tools/oled_lyrics.py --tap lyrics.txt --out songs/mysong.lrc   # make a timing file by tapping along
 Options:
-    --style NAME              kinetic arcade terminal vhs synthwave ledsign flap script poem focus
-    --motif eyes|clock|none   centrepiece of the kinetic style (default: eyes)
+    --style NAME              city highway skyscraper town mountains beach vhs synthwave
     --invert                  lit background with dark letters
     --loop  --start SECONDS  --no-wait  --stats
 
@@ -25,18 +24,17 @@ Keys while playing:
     space  play / pause              .  lyrics 0.1 s earlier (if they lag the music)
     s / S  next / previous style     ,  lyrics 0.1 s later   (if they run ahead)
     [  ]   jump back / ahead 5 s     r  restart
-    m      eyes / clock / nothing (kinetic style)    i  invert the screen
-    h      help                      q  quit
+    i      invert the screen         h  help        q  quit
 
 Lyrics file (.lrc, the standard synced-lyrics format, plus two small extras):
     [ti:Song title]  [ar:Artist]  [bpm:100]  [offset:+250]   <- optional header tags
     [00:12.50] words of this line           <- this line starts at 0 min 12.5 s
-    [00:15.10] {slide} a big line           <- {mode} picks the kinetic animation (optional)
+    [00:15.10] {slam} a big line            <- {slam} or "!" = an emphasised line
     [00:19.00] {slam!} <00:19.00>SHIP <00:19.60>IT   <- <time> before a word = exact word time
     [00:22.00]                              <- empty line: "the previous line ends here"
     # lines starting with # are comments
-  Modes (kinetic style): stack, left, right, slide, type, slam. "!" flashes the
-  screen. The other styles treat {slam} and "!" lines as "make this one big".
+  "!" flashes the screen. vhs and synthwave draw {slam} / "!" lines big.
+  (Old .lrc files with {stack} {left} {right} {slide} {type} still load fine.)
 """
 
 from __future__ import annotations
@@ -56,11 +54,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)            # so the other tools/ modules import from any folder
 import pixelfont as pf  # noqa: E402
 from lyrics_core import (BAND_H, DEMO_SONG, DIRECTIVE, FPS, H, W, Audio, Clock,  # noqa: E402
-                         KeyReader, Song, Word, make_device, parse_lrc, send)
-from lyric_styles import ROW_PITCH, STYLES, make_style, pack_rows  # noqa: E402
+                         KeyReader, Song, make_device, parse_lrc, send, wrap_rows)
+from lyric_styles import STYLES, make_style  # noqa: E402
 
 KEYS_HELP = """keys:  space play/pause   . lyrics earlier   , lyrics later   [ ] back/ahead 5 s
-       s/S next/previous style   r restart   m eyes/clock/none   i invert   h help   q quit"""
+       s/S next/previous style   r restart   i invert   h help   q quit"""
 
 
 class LyricsPlayer:
@@ -71,7 +69,7 @@ class LyricsPlayer:
 
         Args:
             song: the parsed Song.
-            args: the command line (uses style, motif, audio, start, invert,
+            args: the command line (uses style, audio, start, invert,
                 no_wait, loop, stats).
         """
         self.song, self.args = song, args
@@ -81,7 +79,6 @@ class LyricsPlayer:
         self.clock.seek(args.start)
         self.sync = 0.0                               # added to the clock: the , and . keys
         self.invert = args.invert
-        self.motif = args.motif
         self.styles = {}
         for name in STYLES:                           # build them all now, so switching styles
             self.get_style(name)                      # mid-song (s key) never stutters
@@ -93,7 +90,7 @@ class LyricsPlayer:
     def get_style(self, name: str):
         """The Style object for `name`, made on first use and then kept."""
         if name not in self.styles:
-            self.styles[name] = make_style(name, self.song, motif=self.motif)
+            self.styles[name] = make_style(name, self.song)
         return self.styles[name]
 
     def say(self, text: str, secs: float = 1.2) -> None:
@@ -140,10 +137,6 @@ class LyricsPlayer:
             step = 1 if key == "s" else -1
             self.style = self.get_style(names[(names.index(self.style.name) + step) % len(names)])
             self.say(self.style.label, 1.5)
-        elif key == "m" and self.style.motifs:
-            order = self.style.motifs
-            self.motif = self.style.motif = order[(order.index(self.style.motif) + 1) % len(order)]
-            self.say(self.style.motif.upper())
         elif key == "i":
             self.invert = not self.invert
         elif key == "h":
@@ -300,8 +293,7 @@ def _label(text: str) -> Image.Image:
     return out
 
 
-def render_preview_grid(song, path: str, fps: int | None, invert: bool, motif: str,
-                        names=None) -> None:
+def render_preview_grid(song, path: str, fps: int | None, invert: bool, names=None) -> None:
     """Render every style side by side in one video (2 columns, phone-shaped).
 
     Args:
@@ -309,11 +301,10 @@ def render_preview_grid(song, path: str, fps: int | None, invert: bool, motif: s
         path: output .mp4 (or .gif).
         fps: frames per second (default 30, or 12 for .gif).
         invert: render the inverted look.
-        motif: kinetic centrepiece.
         names: which styles (default: all of them, in STYLES order).
     """
     names = names or list(STYLES)
-    styles = [make_style(n, song, motif=motif) for n in names]
+    styles = [make_style(n, song) for n in names]
     fps = fps or (12 if path.lower().endswith(".gif") else 30)
     scale, pad, label_h, cols = 3, 14, 20, 2
     pw, ph = W * scale, H * scale
@@ -378,8 +369,10 @@ def tap_frame(next_text: str | None, done: int, total: int, t: float, started: b
         label, text = "NEXT:", next_text
     pf.draw_text(img, 1, 18, label)
     text = DIRECTIVE.sub("", text).strip()            # don't show {mode} tags
-    for r, row in enumerate(pack_rows([Word(x) for x in text.split()], W - 2, True, False)[:4]):
-        pf.draw_text(img, 1, 28 + r * ROW_PITCH, " ".join(w.text for w, _ in row), bold=True)
+    words = text.split()
+    rows = wrap_rows([pf.render_text(w, True) for w in words], W - 2, pf.SPACE_WIDTH + 2)
+    for r, row in enumerate(rows[:4]):                # up to 4 rows, 9 px apart
+        pf.draw_text(img, 1, 28 + r * 9, " ".join(words[i] for i in row), bold=True)
     return img
 
 
@@ -465,8 +458,8 @@ def parse_args(argv=None):
         epilog=KEYS_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("lrc", nargs="?", help="lyrics file (.lrc)")
     ap.add_argument("--demo", action="store_true", help="play songs/demo.lrc")
-    ap.add_argument("--style", choices=list(STYLES), default="kinetic",
-                    help="the look (default: kinetic; s/S switch while playing)")
+    ap.add_argument("--style", choices=list(STYLES), default="city",
+                    help="the look (default: city; s/S switch while playing)")
     ap.add_argument("--list-styles", action="store_true", help="list the styles and quit")
     ap.add_argument("--audio", help="also play this audio file (uses mpv, ffplay or cvlc)")
     ap.add_argument("--preview", metavar="OUT", help="render an .mp4 or .gif of --style instead of using the OLED")
@@ -477,8 +470,6 @@ def parse_args(argv=None):
     ap.add_argument("--title", help="song title (overrides [ti:])")
     ap.add_argument("--artist", help="artist (overrides [ar:])")
     ap.add_argument("--bpm", type=float, help="tempo for beat effects (overrides [bpm:])")
-    ap.add_argument("--motif", choices=("eyes", "clock", "none"), default="eyes",
-                    help="centrepiece of the kinetic style (default: eyes)")
     ap.add_argument("--invert", action="store_true", help="lit background, dark letters")
     ap.add_argument("--loop", action="store_true", help="start over when the song ends")
     ap.add_argument("--start", type=float, default=0.0, help="start this many seconds in")
@@ -521,10 +512,10 @@ def main() -> None:
         return
     song = load_song(args.lrc, args)
     if args.preview_all:
-        render_preview_grid(song, args.preview_all, args.fps, args.invert, args.motif)
+        render_preview_grid(song, args.preview_all, args.fps, args.invert)
         return
     if args.preview:
-        render_preview(make_style(args.style, song, motif=args.motif), args.preview,
+        render_preview(make_style(args.style, song), args.preview,
                        args.fps, args.invert, args.start)
         return
     LyricsPlayer(song, args).run()
