@@ -16,6 +16,7 @@ base class in lyrics_core.py builds the full frame around them.
     script     calligraphy written on with a pen sparkle, flourish, twinkles
     poem       serif italics fading in, the line before drifting up and dimming
     focus      one big word at a time, mixed type, the line underneath
+    beach      a blue moon over the ocean at night, lyrics on the sand
 
 To add your own: subclass Style, set name / label / blurb, draw in stage(),
 and add the class to STYLES at the bottom of this file.
@@ -1946,11 +1947,133 @@ class Focus(Style):
 
 
 # ===========================================================================
+# BEACH -- a moonlit ocean
+# ===========================================================================
+
+class Beach(Style):
+    """Night at the beach. A full blue moon hangs over the ocean with stars
+    twinkling around it; its reflection shimmers on the water (brighter on
+    the beat); waves drift across; the tide line rolls in and out. The lyrics
+    sit on the sand at the bottom and fade in word by word, then fade away
+    like they're washed off. The yellow band shows the song title on top and
+    the artist underneath, with a thin progress line."""
+    name = "beach"
+    label = "MOONLIT BEACH"
+    blurb = "a blue moon over the ocean at night; lyrics fade in on the sand at the bottom"
+    MOON = (100, 25, 7)            # centre x, centre y, radius
+    HORIZON = 34                   # where the sky meets the sea
+    WAVE_ROWS = ((37, 3), (40, 5), (44, 8))   # (row, speed px/s): closer rows move faster
+    SHORE = 49                     # average tide line
+    TEXT_Y = 55                    # top of the lyric row on the sand
+    FADE_IN, EXIT_DUR = 0.25, 0.5
+    STARS = ((8, 19), (22, 27), (37, 18), (51, 24), (66, 20), (79, 29), (116, 18), (123, 30), (30, 31))
+
+    def __init__(self, song):
+        super().__init__(song)
+        bold = lambda s: fit_word(s, (lambda x: pf.render_text(x, True, 1),
+                                      lambda x: pf.render_text(x, False, 1)))
+        self.screens = self.build_screens(bold, (self.TEXT_Y,), 4, bold, (self.TEXT_Y,),
+                                          exit_dur=self.EXIT_DUR)
+        self.title_only = pf.render_text(song.title or "DESK BUDDY")
+        self.artist_only = pf.render_text(song.artist) if song.artist else None
+        # Each wave row gets a fixed random dash pattern that scrolls sideways.
+        self.wave_patterns = []
+        for k, (y, _) in enumerate(self.WAVE_ROWS):
+            rng = random.Random(40 + k)
+            row = Image.new("1", (W, 1), 0)
+            x = rng.randint(0, 6)
+            while x < W:
+                n = rng.randint(2, 5 + 2 * k)
+                row.paste(1, (x, 0, min(W, x + n), 1))
+                x += n + rng.randint(6, 16)
+            self.wave_patterns.append(row)
+
+    def draw_sky(self, img: Image.Image, t: float) -> None:
+        """The moon (a full disc with a few dark craters) and twinkling stars."""
+        d = ImageDraw.Draw(img)
+        cx, cy, r = self.MOON
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=1)
+        for dx, dy in ((-3, -2), (2, 1), (-1, 3), (3, -3)):     # craters
+            img.putpixel((cx + dx, cy + dy), 0)
+        img.putpixel((cx + 2, cy + 2), 0)
+        for i, (x, y) in enumerate(self.STARS):
+            v = math.sin(t * 1.3 + i * 2.1)
+            if v > 0.75:
+                draw_sparkle(img, x, y, 1)
+            elif v > -0.4:
+                img.putpixel((x, y), 1)
+
+    def draw_sea(self, img: Image.Image, t: float, energy: float) -> None:
+        """Horizon, drifting waves, the moon's shimmering reflection, the tide line."""
+        d = ImageDraw.Draw(img)
+        d.line((0, self.HORIZON, W - 1, self.HORIZON), fill=1)
+        for (y, speed), row in zip(self.WAVE_ROWS, self.wave_patterns):
+            off = int(t * speed) % W
+            img.paste(1, (-off, y), row)
+            img.paste(1, (W - off, y), row)
+        # Reflection: short dashes under the moon, wider toward you, flickering.
+        f = int(t * 10)
+        cx = self.MOON[0]
+        for y in range(self.HORIZON + 2, self.SHORE - 2, 2):
+            spread = 2 + (y - self.HORIZON) // 2
+            for k in range(3):
+                if hash01(f, y, k) < 0.55 + 0.4 * min(1.0, energy):
+                    x = cx + int((hash01(f, y, k, 9) * 2 - 1) * spread)
+                    n = 1 + int(hash01(f, y, k, 5) * 3)
+                    d.line((x - n, y, x + n, y), fill=1)
+        # Tide line: a wavy foam edge that slowly comes in and goes out.
+        base = self.SHORE + 1.5 * math.sin(t * 0.7)
+        prev = None
+        for x in range(0, W, 2):
+            pt = (x, round(base + math.sin(x / 9.0 + t * 1.6)))
+            if prev:
+                d.line((prev, pt), fill=1)
+            prev = pt
+        for i in range(4):                                  # bubbles in the foam
+            if hash01(int(t * 4), i) < 0.5:
+                x = int(hash01(int(t * 4), i, 3) * W)
+                img.putpixel((x, round(base) - 2), 1)
+
+    def stage(self, img, t):
+        self.draw_sky(img, t)
+        self.draw_sea(img, t, self.energy(t))
+        s = self.screen_at(t)
+        if s is None:
+            return
+        bright = 1.0
+        if t >= s.exit_start and s.end > s.exit_start:          # washed away by the tide
+            bright = 1 - (t - s.exit_start) / (s.end - s.exit_start)
+        for slot in s.slots:
+            age = t - slot.t
+            if age < 0:
+                break
+            paste_faded(img, slot.x, slot.y, slot.img, bright * clamp(age / self.FADE_IN))
+
+    def hud(self, img, t, ui_t, playing, msg):
+        if msg:
+            return self.msg_hud(img, msg, t, playing)
+        for text_img, y in ((self.title_only, 0), (self.artist_only, 8)):
+            if text_img is None:
+                continue
+            w = min(text_img.width, W)
+            draw_marquee(img, text_img, (W - w) // 2, y, w, ui_t)
+        if playing:
+            fill = int(W * clamp(t / self.length))
+            if fill:
+                img.paste(1, (0, 15, fill, 16))
+
+    def ready(self, img, ui_t):
+        self.draw_sky(img, ui_t)
+        self.draw_sea(img, ui_t, 0.0)
+        blink_prompt(img, ui_t, y=self.TEXT_Y)
+
+
+# ===========================================================================
 # The list of styles
 # ===========================================================================
 
 STYLES = {cls.name: cls for cls in (Kinetic, Arcade, Terminal, VHS, Synthwave, LEDSign,
-                                     SplitFlap, Script, Poem, Focus)}
+                                     SplitFlap, Script, Poem, Focus, Beach)}
 
 
 def make_style(name: str, song, motif: str = "eyes") -> Style:
